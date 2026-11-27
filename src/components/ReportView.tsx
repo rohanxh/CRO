@@ -62,6 +62,12 @@ export function ReportView({ report, onReset }: { report: AuditReport; onReset: 
             {(report.durationMs / 1000).toFixed(1)}s
             {report.aiEnabled && report.model?.label ? ` · analysed by ${report.model.label}` : ""}
           </p>
+          {report.fromCache && (
+            <p className="mt-1 text-xs text-ink-300">
+              This page was audited on {new Date(report.generatedAt).toLocaleDateString()}, so you are
+              seeing that result. Pages are re-audited after 7 days.
+            </p>
+          )}
         </div>
         <div className="flex gap-2">
           <button

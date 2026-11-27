@@ -145,11 +145,12 @@ export function assessmentSop(): string {
 export function buildUserPrompt(digest: unknown, targetUrl: string) {
   return `Assess this page for conversion rate optimisation: ${targetUrl}
 
-The four images attached, in order, are:
+The three images attached, in order, are:
 1. Desktop above the fold (1440x900)
-2. Desktop full page
-3. Mobile above the fold (390x844, 2x)
-4. Mobile full page
+2. Mobile above the fold (390x844, 2x)
+3. Mobile full page
+
+The rest of the desktop page is described in the evidence digest below.
 
 Measured evidence digest:
 

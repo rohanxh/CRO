@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { assessmentSop, buildEvidenceDigest, buildUserPrompt } from "./prompt";
 import { ASSESSOR } from "./models";
+import type { UsageMeter } from "./cost";
 import { briefToPromptBlock, type ResearchBrief } from "./research";
 import type { Category, HeuristicSignal, Issue, SiteUnderstanding } from "../types";
 import type { CaptureResult } from "../capture";
@@ -145,7 +146,8 @@ export async function assessPage(
   cap: CaptureResult,
   signals: HeuristicSignal[],
   targetUrl: string,
-  brief: ResearchBrief | null
+  brief: ResearchBrief | null,
+  meter?: UsageMeter
 ): Promise<Assessment> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set.");
@@ -153,9 +155,11 @@ export async function assessPage(
   const client = new Anthropic({ apiKey, maxRetries: 2, timeout: 240_000 });
   const digest = buildEvidenceDigest(cap, signals);
 
+  // No desktop full-page shot: measured as the single largest input (~2.8k
+  // tokens) and its content is already in the digest. The mobile full page is
+  // cheap (~0.7k) and mobile carries 60% of the score, so it stays.
   const images: Anthropic.ImageBlockParam[] = [
     cap.desktop.foldScreenshot,
-    cap.desktop.fullScreenshot,
     cap.mobile.foldScreenshot,
     cap.mobile.fullScreenshot,
   ].map((data) => ({
@@ -178,6 +182,7 @@ export async function assessPage(
     tools: [FINDINGS_TOOL],
     messages: [{ role: "user", content: [...images, { type: "text", text: userText }] }],
   });
+  meter?.add(ASSESSOR, response.usage);
 
   const toolUse = response.content.find(
     (b): b is Anthropic.ToolUseBlock => b.type === "tool_use" && b.name === FINDINGS_TOOL.name

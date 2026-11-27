@@ -1,5 +1,18 @@
-import { runAudit, CaptureError, UrlValidationError } from "@/lib/audit";
+import { runAudit, CaptureError, RateLimitError, UrlValidationError } from "@/lib/audit";
 import type { ProgressEvent } from "@/lib/types";
+
+/**
+ * Best-effort visitor IP. X-Real-IP is set by the hosting proxy; otherwise take
+ * the last X-Forwarded-For hop (the one our proxy appended, not one a client
+ * could forge at the front). Forgery can only dodge the per-visitor limit, not
+ * the site-wide daily cap, which is the hard stop on spend.
+ */
+function visitorIp(request: Request): string {
+  const real = request.headers.get("x-real-ip")?.trim();
+  if (real) return real;
+  const hops = request.headers.get("x-forwarded-for")?.split(",").map((s) => s.trim()).filter(Boolean);
+  return hops?.length ? hops[hops.length - 1] : "unknown";
+}
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -41,16 +54,18 @@ export async function POST(request: Request) {
       }, 15_000);
 
       try {
-        const report = await runAudit({ url, onProgress: send });
+        const report = await runAudit({ url, ip: visitorIp(request), onProgress: send });
         send({ type: "report", report });
       } catch (err) {
-        const message =
-          err instanceof UrlValidationError || err instanceof CaptureError
-            ? err.message
-            : err instanceof Error
-              ? `Audit failed: ${err.message}`
-              : "Audit failed for an unknown reason.";
-        send({ type: "error", message });
+        // Our own messages are written for visitors; anything else is internal
+        // and goes to the server log, not the page.
+        const known =
+          err instanceof UrlValidationError || err instanceof CaptureError || err instanceof RateLimitError;
+        if (!known) console.error("Audit failed:", err);
+        send({
+          type: "error",
+          message: known ? (err as Error).message : "Something went wrong running the audit. Please try again in a few minutes.",
+        });
       } finally {
         clearInterval(heartbeat);
         closed = true;

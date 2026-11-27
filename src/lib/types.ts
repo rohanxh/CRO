@@ -308,8 +308,6 @@ export interface AuditReport {
   screenshots: {
     desktopFold: string;
     mobileFold: string;
-    desktopFull: string;
-    mobileFull: string;
   };
   meta: PageMeta;
   aiEnabled: boolean;
@@ -317,6 +315,8 @@ export interface AuditReport {
   model: { id: string; label: string };
   /** What the strategist learned by researching the business off-page. */
   research: { businessContext: string; localPresence: string } | null;
+  /** Served from the 7-day cache rather than run fresh. */
+  fromCache?: boolean;
 }
 
 export type ProgressEvent =

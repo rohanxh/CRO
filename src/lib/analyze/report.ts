@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { REPORTER } from "./models";
 import type { ResearchBrief } from "./research";
+import type { UsageMeter } from "./cost";
 import type { CaptureResult } from "../capture";
 import type { Issue, SiteUnderstanding } from "../types";
 
@@ -66,7 +67,8 @@ export async function writeReport(
   understanding: SiteUnderstanding,
   issues: Issue[],
   wordingFixes: number[],
-  brief: ResearchBrief | null
+  brief: ResearchBrief | null,
+  meter?: UsageMeter
 ): Promise<ReportWrapUp> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set.");
@@ -107,6 +109,7 @@ ${JSON.stringify(voice, null, 1)}`;
     tool_choice: { type: "tool", name: REPORT_TOOL.name },
     messages: [{ role: "user", content: text }],
   });
+  meter?.add(REPORTER, response.usage);
 
   const toolUse = response.content.find(
     (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"

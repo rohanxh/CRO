@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { RESEARCHER } from "./models";
+import type { UsageMeter } from "./cost";
 
 /**
  * Off-page business research, produced by Haiku with web search while the page
@@ -71,7 +72,10 @@ Be concise and factual. When done, you MUST call record_research exactly once.`;
  * Runs the Haiku research pass from the URL alone (no screenshots), so it can
  * run concurrently with page capture. Best-effort: returns null on any problem.
  */
-export async function runResearch(targetUrl: string): Promise<ResearchBrief | null> {
+export async function runResearch(
+  targetUrl: string,
+  meter?: UsageMeter
+): Promise<ResearchBrief | null> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
 
@@ -94,6 +98,7 @@ export async function runResearch(targetUrl: string): Promise<ResearchBrief | nu
       tools: [WEB_SEARCH, BRIEF_TOOL],
       messages,
     });
+    meter?.add(RESEARCHER, response.usage);
     if (response.stop_reason === "pause_turn") {
       messages.push({ role: "assistant", content: response.content });
       continue;

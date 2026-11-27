@@ -17,6 +17,26 @@ interface Lead {
   createdAt: string;
 }
 
+interface AuditStats {
+  today: number;
+  fresh7: number;
+  cached7: number;
+  cost7: number;
+  cost30: number;
+  avgAiCost: number | null;
+  recent: Array<{
+    id: number;
+    url: string;
+    cached: number;
+    aiOk: number;
+    costUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    webSearches: number;
+    createdAt: string;
+  }>;
+}
+
 interface Stats {
   total: number;
   last7: number;
@@ -128,6 +148,7 @@ function Login({ onSuccess }: { onSuccess: () => void }) {
 
 function DashboardBody({ onLogout }: { onLogout: () => void }) {
   const [stats, setStats] = useState<Stats | null>(null);
+  const [audits, setAudits] = useState<AuditStats | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -154,10 +175,11 @@ function DashboardBody({ onLogout }: { onLogout: () => void }) {
             );
           return;
         }
-        const d = (await res.json()) as { stats: Stats; leads: Lead[] };
+        const d = (await res.json()) as { stats: Stats; leads: Lead[]; audits: AuditStats };
         if (!active) return;
         setLoadError(null);
         setStats(d.stats);
+        setAudits(d.audits);
         setLeads(d.leads);
       } catch {
         if (active) setLoadError("Leads could not be loaded: the server did not respond. Check your connection, then refresh.");
@@ -204,6 +226,8 @@ function DashboardBody({ onLogout }: { onLogout: () => void }) {
         <StatCard label="Last 7 days" value={stats?.last7 ?? "…"} />
         <StatCard label="Sent to Go High Level" value={stats?.forwarded ?? "…"} />
       </div>
+
+      {audits && <AuditSpend audits={audits} />}
 
       <WebhookSettings />
 
@@ -301,6 +325,74 @@ function DashboardBody({ onLogout }: { onLogout: () => void }) {
         )}
       </section>
     </main>
+  );
+}
+
+const usd = (n: number) => (n < 1 ? `${(n * 100).toFixed(1)}¢` : `$${n.toFixed(2)}`);
+
+/** What the tool is costing: measured tokens per run, priced at list rates. */
+function AuditSpend({ audits }: { audits: AuditStats }) {
+  const total7 = audits.fresh7 + audits.cached7;
+  return (
+    <section className="panel mb-8 p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-base font-semibold text-ink-100">Audits and AI spend</h2>
+        <span className="text-xs text-ink-400">Measured tokens × list prices, so a close estimate of your bill</span>
+      </div>
+      <dl className="mt-4 grid gap-4 sm:grid-cols-4">
+        {[
+          ["Audits, last 24h", String(audits.today)],
+          [
+            "Last 7 days",
+            total7 ? `${audits.fresh7} fresh, ${audits.cached7} saved` : "None yet",
+          ],
+          ["AI spend, 7 / 30 days", `${usd(audits.cost7)} / ${usd(audits.cost30)}`],
+          ["Average per AI audit", audits.avgAiCost === null ? "No AI audits yet" : usd(audits.avgAiCost)],
+        ].map(([term, value]) => (
+          <div key={term}>
+            <dt className="text-sm text-ink-400">{term}</dt>
+            <dd className="mt-1 font-display text-lg font-semibold tabular-nums text-ink-100">{value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {audits.recent.length > 0 && (
+        <div className="mt-6 overflow-x-auto">
+          <table className="w-full min-w-[680px] text-sm">
+            <thead>
+              <tr className="border-b border-ink-700 text-left text-xs text-ink-400">
+                <th className="py-2 pr-4 font-medium">When</th>
+                <th className="py-2 pr-4 font-medium">Page</th>
+                <th className="py-2 pr-4 font-medium">Result</th>
+                <th className="py-2 pr-4 text-right font-medium">Tokens in / out</th>
+                <th className="py-2 pr-4 text-right font-medium">Searches</th>
+                <th className="py-2 text-right font-medium">Cost</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-ink-800">
+              {audits.recent.map((r) => (
+                <tr key={r.id}>
+                  <td className="whitespace-nowrap py-2 pr-4 text-ink-300">
+                    {new Date(r.createdAt).toLocaleString()}
+                  </td>
+                  <td className="max-w-[240px] truncate py-2 pr-4 text-ink-200">{r.url}</td>
+                  <td className="py-2 pr-4 text-ink-300">
+                    {r.cached ? "Saved copy (free)" : r.aiOk ? "Full AI audit" : "Checks only"}
+                  </td>
+                  <td className="py-2 pr-4 text-right tabular-nums text-ink-300">
+                    {r.cached ? "" : `${r.inputTokens.toLocaleString()} / ${r.outputTokens.toLocaleString()}`}
+                  </td>
+                  <td className="py-2 pr-4 text-right tabular-nums text-ink-300">
+                    {r.cached ? "" : r.webSearches}
+                  </td>
+                  <td className="py-2 text-right tabular-nums text-ink-100">{r.cached ? "Free" : usd(r.costUsd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 

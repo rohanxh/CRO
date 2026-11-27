@@ -60,6 +60,7 @@ function sqliteDb(): DatabaseSync {
     );
   `);
   conn.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+  conn.exec(auditsTable("INTEGER PRIMARY KEY AUTOINCREMENT", "REAL"));
   sqlite = conn;
   return conn;
 }
@@ -77,6 +78,7 @@ async function pg(): Promise<Pool> {
     );
   `);
   await pgPool.query(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+  await pgPool.query(auditsTable("BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION"));
   return pgPool;
 }
 
@@ -221,4 +223,161 @@ export async function leadStats(): Promise<{ total: number; last7: number; forwa
     (db.prepare("SELECT COUNT(*) c FROM leads WHERE forwarded = 1").get() as { c: number }).c
   );
   return { total, last7, forwarded };
+}
+
+// ---- audits: 7-day result cache, per-visitor rate limit, and cost log ----
+// One row per audit request. Fresh runs store their tokens and estimated cost;
+// successful AI reports also keep the report JSON for 7 days so a repeat audit
+// of the same page costs nothing. Cache hits are logged as cached = 1.
+
+function auditsTable(idType: string, realType: string) {
+  return `
+    CREATE TABLE IF NOT EXISTS audits (
+      id ${idType},
+      url TEXT NOT NULL,
+      ip TEXT,
+      cached INTEGER NOT NULL DEFAULT 0,
+      ai_ok INTEGER NOT NULL DEFAULT 0,
+      cost_usd ${realType} NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      web_searches INTEGER NOT NULL DEFAULT 0,
+      report TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS audits_url_time ON audits (url, created_at);
+    CREATE INDEX IF NOT EXISTS audits_ip_time ON audits (ip, created_at);`;
+}
+
+// Small helpers so each query is written once with $n placeholders. SQLite gets
+// them as numbered ?n, which (like Postgres) binds the same value on reuse.
+async function exec(sql: string, args: unknown[] = []): Promise<void> {
+  await ensure();
+  if (usePg) await (await pg()).query(sql, args);
+  else sqliteDb().prepare(sql.replace(/\$(\d+)/g, "?$1")).run(...(args as never[]));
+}
+async function rows<T>(sql: string, args: unknown[] = []): Promise<T[]> {
+  await ensure();
+  if (usePg) return (await (await pg()).query(sql, args)).rows as T[];
+  return sqliteDb().prepare(sql.replace(/\$(\d+)/g, "?$1")).all(...(args as never[])) as unknown as T[];
+}
+async function insertId(sql: string, args: unknown[]): Promise<number> {
+  await ensure();
+  if (usePg) return Number((await (await pg()).query(`${sql} RETURNING id`, args)).rows[0].id);
+  return Number(sqliteDb().prepare(sql.replace(/\$(\d+)/g, "?$1")).run(...(args as never[])).lastInsertRowid);
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+export function startAuditRun(url: string, ip: string): Promise<number> {
+  return insertId("INSERT INTO audits (url, ip, cached, created_at) VALUES ($1, $2, 0, $3)", [
+    url,
+    ip,
+    new Date().toISOString(),
+  ]);
+}
+
+export async function finishAuditRun(
+  id: number,
+  r: { aiOk: boolean; costUsd: number; inputTokens: number; outputTokens: number; webSearches: number; report: string | null }
+): Promise<void> {
+  await exec(
+    `UPDATE audits SET ai_ok = $1, cost_usd = $2, input_tokens = $3, output_tokens = $4, web_searches = $5, report = $6
+     WHERE id = $7`,
+    [r.aiOk ? 1 : 0, r.costUsd, r.inputTokens, r.outputTokens, r.webSearches, r.report, id]
+  );
+  // Reports are large (screenshots); keep them only as long as they can be served.
+  await exec("UPDATE audits SET report = NULL WHERE report IS NOT NULL AND created_at < $1", [isoAgo(7 * DAY_MS)]);
+}
+
+export function logCachedHit(url: string, ip: string): Promise<void> {
+  return exec("INSERT INTO audits (url, ip, cached, created_at) VALUES ($1, $2, 1, $3)", [
+    url,
+    ip,
+    new Date().toISOString(),
+  ]);
+}
+
+/** The newest stored report for this exact page, if it is under 7 days old. */
+export async function findCachedReport(url: string): Promise<string | null> {
+  const r = await rows<{ report: string }>(
+    `SELECT report FROM audits WHERE url = $1 AND report IS NOT NULL AND created_at >= $2
+     ORDER BY id DESC LIMIT 1`,
+    [url, isoAgo(7 * DAY_MS)]
+  );
+  return r[0]?.report ?? null;
+}
+
+/** Fresh (non-cached) audits this visitor started in the last 24 hours. */
+export async function freshRunsByIpToday(ip: string): Promise<number> {
+  const r = await rows<{ c: number | string }>(
+    "SELECT COUNT(*) AS c FROM audits WHERE ip = $1 AND cached = 0 AND created_at >= $2",
+    [ip, isoAgo(DAY_MS)]
+  );
+  return Number(r[0]?.c ?? 0);
+}
+
+/** Fresh audits across the whole site in the last 24 hours. */
+export async function freshRunsToday(): Promise<number> {
+  const r = await rows<{ c: number | string }>(
+    "SELECT COUNT(*) AS c FROM audits WHERE cached = 0 AND created_at >= $1",
+    [isoAgo(DAY_MS)]
+  );
+  return Number(r[0]?.c ?? 0);
+}
+
+export interface AuditRunRow {
+  id: number;
+  url: string;
+  cached: number;
+  aiOk: number;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  webSearches: number;
+  createdAt: string;
+}
+
+export async function auditStats() {
+  const since7 = isoAgo(7 * DAY_MS);
+  const since30 = isoAgo(30 * DAY_MS);
+  const [agg] = await rows<Record<string, number | string | null>>(
+    `SELECT
+       SUM(CASE WHEN created_at >= $1 THEN 1 ELSE 0 END) AS today,
+       SUM(CASE WHEN created_at >= $2 AND cached = 0 THEN 1 ELSE 0 END) AS fresh7,
+       SUM(CASE WHEN created_at >= $2 AND cached = 1 THEN 1 ELSE 0 END) AS cached7,
+       SUM(CASE WHEN created_at >= $2 THEN cost_usd ELSE 0 END) AS cost7,
+       SUM(CASE WHEN created_at >= $3 THEN cost_usd ELSE 0 END) AS cost30,
+       SUM(CASE WHEN created_at >= $3 AND cached = 0 AND ai_ok = 1 THEN 1 ELSE 0 END) AS aiRuns30,
+       SUM(CASE WHEN created_at >= $3 AND cached = 0 AND ai_ok = 1 THEN cost_usd ELSE 0 END) AS aiCost30
+     FROM audits`,
+    [isoAgo(DAY_MS), since7, since30]
+  );
+  const n = (k: string) => Number(agg?.[k] ?? agg?.[k.toLowerCase()] ?? 0);
+  const recent = await rows<Record<string, number | string>>(
+    `SELECT id, url, cached, ai_ok, cost_usd, input_tokens, output_tokens, web_searches, created_at
+     FROM audits ORDER BY id DESC LIMIT 25`
+  );
+  return {
+    today: n("today"),
+    fresh7: n("fresh7"),
+    cached7: n("cached7"),
+    cost7: n("cost7"),
+    cost30: n("cost30"),
+    avgAiCost: n("aiRuns30") > 0 ? n("aiCost30") / n("aiRuns30") : null,
+    recent: recent.map(
+      (r): AuditRunRow => ({
+        id: Number(r.id),
+        url: String(r.url),
+        cached: Number(r.cached),
+        aiOk: Number(r.ai_ok),
+        costUsd: Number(r.cost_usd),
+        inputTokens: Number(r.input_tokens),
+        outputTokens: Number(r.output_tokens),
+        webSearches: Number(r.web_searches),
+        createdAt: String(r.created_at),
+      })
+    ),
+  };
 }
