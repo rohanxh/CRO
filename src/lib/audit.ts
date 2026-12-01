@@ -203,16 +203,10 @@ async function freshAudit(
         topOpportunities = issues.slice(0, 3).map((i) => i.recommendation);
       }
 
-      // Keep measured critical/high findings the model chose to omit.
-      const covered = new Set(
-        issues.map((i) => i.title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 24))
-      );
-      const missed = signals
-        .filter((s) => s.severity === "critical" || s.severity === "high")
-        .filter(
-          (s) => !covered.has(s.title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 24))
-        );
-      if (missed.length) issues = [...issues, ...signalsToIssues(missed)];
+      // No re-adding measured checks the assessment left out: Sonnet sees every
+      // check next to the screenshots and the SOP tells it to drop ones that are
+      // wrong for this page. Re-adding them overrode that judgement and put
+      // false findings (with points) back into the report.
     } catch (err) {
       // Visitors see a neutral message; the real cause (billing, rate limit,
       // outage) goes to the server log for us, not into a public report.

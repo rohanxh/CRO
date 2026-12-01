@@ -162,13 +162,30 @@ export function extractPageData(args: ExtractArgs): ExtractResult {
     return true;
   };
 
-  const absTop = (el: Element) => el.getBoundingClientRect().top + window.scrollY;
+  // Extraction runs scrolled to mid-page (to spot sticky chrome). Elements pinned
+  // to the screen (fixed/sticky, or inside a pinned container) are shown at the
+  // same screen position at the top of the page, so they must not get scrollY
+  // added, or a pinned header's buttons land "below the fold".
+  const pinnedCache = new Map<Element, boolean>();
+  const isPinned = (el: Element | null): boolean => {
+    if (!el || el === document.documentElement || el === document.body) return false;
+    const known = pinnedCache.get(el);
+    if (known !== undefined) return known;
+    const pos = getComputedStyle(el).position;
+    const pinned = pos === "fixed" || pos === "sticky" || isPinned(el.parentElement);
+    pinnedCache.set(el, pinned);
+    return pinned;
+  };
+  const offsetY = (el: Element) => (isPinned(el) ? 0 : window.scrollY);
+  const offsetX = (el: Element) => (isPinned(el) ? 0 : window.scrollX);
+
+  const absTop = (el: Element) => el.getBoundingClientRect().top + offsetY(el);
 
   const box = (el: Element) => {
     const r = el.getBoundingClientRect();
     return {
-      x: Math.round(r.left + window.scrollX),
-      y: Math.round(r.top + window.scrollY),
+      x: Math.round(r.left + offsetX(el)),
+      y: Math.round(r.top + offsetY(el)),
       width: Math.round(r.width),
       height: Math.round(r.height),
     };
@@ -248,19 +265,32 @@ export function extractPageData(args: ExtractArgs): ExtractResult {
 
   /* ----------------------------------------------------------------- ctas */
 
+  // Stems, matched at the start of a word (Unicode-aware, so accented words
+  // work), so "consult" also catches "consultation". English plus the main
+  // European languages; pages in other languages are handled conservatively
+  // by the CTA rule rather than reported as having no CTA.
+  const stemRe = (stems: string) => new RegExp(`(?<![\\p{L}\\p{N}])(${stems})`, "iu");
   const CTA_INTENTS: Array<[string, RegExp]> = [
-    ["purchase", /\b(buy|order|checkout|add to (cart|bag)|shop now|purchase|subscribe)\b/i],
-    ["lead", /\b(get (a )?(quote|estimate|free)|request|book|schedule|apply|enquir|inquir|contact us|talk to|speak to|consult|get started|claim)\b/i],
-    ["trial", /\b(free trial|start free|try (it )?free|sign ?up|create (an )?account|get started free)\b/i],
-    ["demo", /\b(demo|watch video|see it in action|walkthrough|tour)\b/i],
-    ["call", /\b(call|phone|ring us)\b/i],
-    ["download", /\b(download|get the (guide|ebook|pdf|report|checklist)|free guide)\b/i],
-    ["newsletter", /\b(subscribe|join (the )?(list|newsletter)|stay updated)\b/i],
-    ["auth", /\b(log ?in|sign ?in|my account)\b/i],
-    ["info", /\b(learn more|read more|find out more|see more|explore|discover|view details)\b/i],
+    ["auth", stemRe("log ?in|sign ?in|my account|connexion|se connecter|mon compte|iniciar sesi|anmelden|mein konto|entrar|accedi|inloggen")],
+    ["purchase", stemRe("buy|order|checkout|add to (cart|bag)|shop now|purchase|acheter|commander|ajouter au panier|panier|comprar|carrito|kaufen|bestellen|warenkorb|acquista|carrello|kopen")],
+    ["trial", stemRe("free trial|start free|try (it )?free|sign ?up|create (an )?account|essai gratuit|s'inscrire|inscri|prueba gratis|reg[ií]str|kostenlos testen|konto erstellen|prova gratis|cadastr")],
+    ["lead", stemRe("get (a )?(quote|estimate|free)|quote|estimate|request|book|schedule|appointment|apply|enquir|inquir|contact us|talk to|speak to|consult|get started|claim|devis|soumission|estimation|planifi|r[ée]serv|rendez-vous|rdv|contactez|demande|parlez|presupuesto|cotiza|solicit|reserva|agenda|cita|cont[áa]ct(e|a)nos|angebot|anfrag|termin|beratung|kontaktier|or[çc]amento|agend|fale conosco|preventivo|prenota|richiedi|contattaci|offerte|afspraak|aanvragen")],
+    ["demo", stemRe("demo|watch (the )?video|see it in action|walkthrough|tour|d[ée]mo")],
+    ["call", stemRe("call|phone|ring us|appel|t[ée]l[ée]phon|ll[áa]m|anrufen|ligue|chiama|bel ons")],
+    ["download", stemRe("download|get the (guide|ebook|pdf|report|checklist)|free guide|guide|t[ée]l[ée]charg|descarg|gu[ií]a|herunterladen|baixar|scarica")],
+    ["newsletter", stemRe("subscribe|join (the )?(list|newsletter)|stay updated|newsletter|abonn|suscr")],
+    ["info", stemRe("learn more|read more|find out more|see more|explore|discover|view details|en savoir plus|voir plus|lire la suite|leer m[áa]s|ver m[áa]s|mehr erfahren|saiba mais|scopri|lees meer")],
   ];
 
-  const classifyIntent = (text: string) => {
+  // What the link does is often clearer than its label (a phone number's text
+  // is just digits, but tel: is a call).
+  const HREF_INTENTS: Array<[string, RegExp]> = [
+    ["call", /^(tel:|sms:|whatsapp:)|wa\.me\/|api\.whatsapp\.com/i],
+    ["lead", /^mailto:|calendly\.com|acuityscheduling\.com|cal\.com\/|youcanbook\.me|setmore\.com|booksy\.com|hubspot\.com\/meetings|square\.site\/book|simplybook/i],
+  ];
+
+  const classifyIntent = (text: string, href: string | null) => {
+    if (href) for (const [name, re] of HREF_INTENTS) if (re.test(href)) return name;
     for (const [name, re] of CTA_INTENTS) if (re.test(text)) return name;
     return null;
   };
@@ -348,7 +378,7 @@ export function extractPageData(args: ExtractArgs): ExtractResult {
         backgroundColor: toCss(bgInfo.color),
         contrastRatio: ratio,
         isPrimaryStyled: isPrimaryStyled(el),
-        intent: classifyIntent(text),
+        intent: classifyIntent(text, el.getAttribute("href")),
       };
     });
 

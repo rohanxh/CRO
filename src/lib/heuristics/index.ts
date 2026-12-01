@@ -68,7 +68,14 @@ function ctaRules(bag: SignalBag, v: ViewportCapture, platform: Platform) {
   const primaryAboveFold = v.ctas.filter((c) => c.aboveFold && c.isPrimaryStyled);
   const actionableAboveFold = actionable.filter((c) => c.aboveFold);
 
-  if (actionableAboveFold.length === 0) {
+  // Intent keywords cover English and the main European languages. On a page in
+  // another language, unrecognised styled buttons above the fold may well be
+  // CTAs, so stay silent rather than claim there are none (the AI judges it).
+  const lang = (v.meta.lang || "").toLowerCase().slice(0, 2);
+  const keywordLanguage = !lang || ["en", "fr", "es", "de", "pt", "it", "nl"].includes(lang);
+  const unreadButtonsAboveFold = primaryAboveFold.filter((c) => !c.intent).length > 0;
+
+  if (actionableAboveFold.length === 0 && (keywordLanguage || !unreadButtonsAboveFold)) {
     bag.add(
       "cta-none-above-fold",
       "call-to-action",
@@ -1139,6 +1146,11 @@ function measurementRules(bag: SignalBag, v: ViewportCapture) {
 function crossViewportRules(bag: SignalBag, cap: CaptureResult) {
   const d = cap.desktop;
   const m = cap.mobile;
+
+  // Embedded content (e.g. site-builder code embeds) can load on one device's
+  // capture and not the other's. Comparing the two then reports content or
+  // CTAs as "missing on mobile" that are really just not loaded yet.
+  if (d.contentFrames !== m.contentFrames) return;
 
   const dText = d.copy.wordCount;
   const mText = m.copy.wordCount;

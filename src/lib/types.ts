@@ -199,6 +199,8 @@ export interface ViewportCapture {
   foldScreenshot: string;
   fullScreenshot: string;
   fullPageHeight: number;
+  /** Embedded content iframes merged into this capture (see capture/frames.ts). */
+  contentFrames: number;
   headings: HeadingInfo[];
   ctas: CtaCandidate[];
   forms: FormInfo[];

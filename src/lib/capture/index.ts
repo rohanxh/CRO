@@ -1,6 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { extractPageData, vitalsInitScript, type ExtractArgs } from "./extract";
 import { challengeMessage, detectChallenge } from "./challenge";
+import { mergeContentFrames } from "./frames";
 import type { PerfMetrics, ViewportCapture, ViewportName } from "../types";
 
 const VIEWPORTS: Record<
@@ -202,13 +203,28 @@ async function scrollThroughPage(page: Page) {
   await page.evaluate(async () => {
     const step = Math.round(window.innerHeight * 0.8);
     const max = document.documentElement.scrollHeight;
+    // 150ms per step: long enough for lazy loaders (including site builders that
+    // only insert embedded content iframes once they come into view) to react.
     for (let y = 0; y < Math.min(max, 40000); y += step) {
       window.scrollTo(0, y);
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 150));
     }
     window.scrollTo(0, 0);
     await new Promise((r) => setTimeout(r, 150));
   });
+
+  // Wait (max ~3s) until no more iframes are being added, then for those frames
+  // to load, so embedded content is there when the page is measured.
+  let last = -1;
+  for (let i = 0; i < 12; i++) {
+    const count = await page.evaluate(() => document.querySelectorAll("iframe").length).catch(() => 0);
+    if (count === last) break;
+    last = count;
+    await page.waitForTimeout(250);
+  }
+  await Promise.all(
+    page.frames().map((f) => f.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => {}))
+  );
 }
 
 async function captureViewport(
@@ -315,6 +331,10 @@ async function captureViewport(
       origin: new URL(page.url()).origin,
     };
     const data = await page.evaluate(extractPageData, args);
+    const contentFrames = await mergeContentFrames(page, data, args).catch((err) => {
+      console.error("Frame extraction failed:", err);
+      return 0;
+    });
 
     await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
     await page.waitForTimeout(250);
@@ -357,6 +377,7 @@ async function captureViewport(
       foldScreenshot: foldShot.toString("base64"),
       fullScreenshot: fullShot.toString("base64"),
       fullPageHeight,
+      contentFrames,
       headings: data.headings as ViewportCapture["headings"],
       ctas: data.ctas as ViewportCapture["ctas"],
       forms: data.forms as ViewportCapture["forms"],
