@@ -1,9 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { RESEARCHER } from "./models";
+import { isLegacyModel, RESEARCHER } from "./models";
 import type { UsageMeter } from "./cost";
 
 /**
- * Off-page business research, produced by Haiku with web search while the page
+ * Off-page business research, produced with web search while the page
  * is still being captured. It is about the BUSINESS — services, reputation,
  * reviews, local presence — not the page's pixels (Sonnet assesses those). Running
  * it in parallel with capture keeps it off the critical path, and it is always
@@ -20,8 +20,11 @@ const BRIEF_TOOL: Anthropic.Tool = {
   name: "record_research",
   description:
     "Record what you learned about this business from research, to guide a conversion audit of its website.",
+  // strict: arguments always match the schema (see report.ts); counts are capped in code.
+  strict: true,
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
       businessContext: {
         type: "string",
@@ -36,27 +39,27 @@ const BRIEF_TOOL: Anthropic.Tool = {
       priorities: {
         type: "array",
         items: { type: "string" },
-        minItems: 2,
-        maxItems: 5,
         description:
-          "The highest-leverage angles the detailed audit should focus on, informed by what research revealed about this business and market. Most impactful first.",
+          "Two to five of the highest-leverage angles the detailed audit should focus on, informed by what research revealed about this business and market. Most impactful first.",
       },
       watchOuts: {
         type: "array",
         items: { type: "string" },
-        maxItems: 3,
         description:
-          "Generic advice that would be WRONG for this specific business/market, so the detailed pass does not waste a finding on it.",
+          "Up to three pieces of generic advice that would be WRONG for this specific business/market, so the detailed pass does not waste a finding on it.",
       },
     },
     required: ["businessContext", "localPresence", "priorities", "watchOuts"],
   },
 };
 
+// The basic web search tool on purpose: the newer dynamic-filtering version runs
+// server-side code on every search, and with Sonnet's thinking that pushed this
+// step past 150s (measured). Three searches cover services, reviews and location.
 const WEB_SEARCH = {
-  type: "web_search_20250305", // basic variant: Haiku 4.5 does not support the 20260209 one
+  type: "web_search_20250305",
   name: "web_search",
-  max_uses: 4,
+  max_uses: 3,
 } as unknown as Anthropic.Tool;
 
 const SYSTEM = `You are a conversion strategist researching a business before its website is audited, so the audit fits the real business and market rather than judging the page in isolation.
@@ -69,8 +72,8 @@ Use web search (2–4 focused searches) to learn:
 Be concise and factual. When done, you MUST call record_research exactly once.`;
 
 /**
- * Runs the Haiku research pass from the URL alone (no screenshots), so it can
- * run concurrently with page capture. Best-effort: returns null on any problem.
+ * Runs the research pass from the URL alone (no screenshots), so it can run
+ * concurrently with page capture. Best-effort: returns null on any problem.
  */
 export async function runResearch(
   targetUrl: string,
@@ -79,7 +82,9 @@ export async function runResearch(
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
 
-  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: 120_000 });
+  // Thinking plus search rounds take longer than a plain call; it still runs in
+  // parallel with the page capture, so most of this time is hidden.
+  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: 150_000 });
 
   const messages: Anthropic.MessageParam[] = [
     {
@@ -93,10 +98,16 @@ export async function runResearch(
   for (let i = 0; i < 5; i++) {
     response = await client.messages.create({
       model: RESEARCHER,
-      max_tokens: 4000,
+      // Room for thinking as well as the brief (thinking counts toward this).
+      max_tokens: 8000,
       system: SYSTEM,
       tools: [WEB_SEARCH, BRIEF_TOOL],
       messages,
+      // Fact-gathering, not judgement: low effort keeps it quick and cheap.
+      // (Haiku 4.5 doesn't take either setting.)
+      ...(isLegacyModel(RESEARCHER)
+        ? {}
+        : { thinking: { type: "adaptive" as const }, output_config: { effort: "low" as const } }),
     });
     meter?.add(RESEARCHER, response.usage);
     if (response.stop_reason === "pause_turn") {
@@ -121,8 +132,8 @@ export async function runResearch(
   return {
     businessContext: s(raw.businessContext),
     localPresence: s(raw.localPresence),
-    priorities: (raw.priorities ?? []).map(s),
-    watchOuts: (raw.watchOuts ?? []).map(s),
+    priorities: (raw.priorities ?? []).slice(0, 5).map(s),
+    watchOuts: (raw.watchOuts ?? []).slice(0, 3).map(s),
   };
 }
 

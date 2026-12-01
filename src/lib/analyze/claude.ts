@@ -25,11 +25,16 @@ const FINDINGS_TOOL: Anthropic.Tool = {
   name: "report_cro_findings",
   description:
     "Submit the CRO assessment of the page: how you understand it, and the prioritised findings.",
+  // strict: arguments always match the schema (a thinking model can otherwise
+  // leak tool-call markup into a field). The finding count is capped in code.
+  strict: true,
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
       understanding: {
         type: "object",
+        additionalProperties: false,
         description: "Your read of what this page is, before any advice (SOP steps 1-3).",
         properties: {
           pageType: { type: "string", description: "What kind of page this is, in your own words." },
@@ -78,11 +83,10 @@ const FINDINGS_TOOL: Anthropic.Tool = {
       },
       issues: {
         type: "array",
-        description: "The findings, most impactful first.",
-        minItems: 5,
-        maxItems: 18,
+        description: "Between 5 and 18 findings, most impactful first.",
         items: {
           type: "object",
+          additionalProperties: false,
           properties: {
             title: { type: "string", description: "The specific problem in plain words. Max ~80 chars." },
             category: { type: "string", enum: CATEGORIES },
@@ -197,7 +201,7 @@ export async function assessPage(
   };
 
   const wordingFixes: number[] = [];
-  const issues: Issue[] = (raw.issues ?? []).map(({ wordingFix, ...issue }, i) => {
+  const issues: Issue[] = (raw.issues ?? []).slice(0, 18).map(({ wordingFix, ...issue }, i) => {
     if (wordingFix) wordingFixes.push(i);
     return {
       ...issue,

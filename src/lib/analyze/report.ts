@@ -1,22 +1,28 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { REPORTER } from "./models";
+import { isLegacyModel, REPORTER } from "./models";
 import type { ResearchBrief } from "./research";
 import type { UsageMeter } from "./cost";
 import type { CaptureResult } from "../capture";
 import type { Issue, SiteUnderstanding } from "../types";
 
 /**
- * Haiku's report step. Sonnet has already done the thinking and written each
- * finding; this turns that assessment into the parts a business owner reads
+ * The report step. The assessment has already judged the page and written each
+ * finding; this turns it into the parts a business owner reads
  * first (executive summary, top priorities) and writes replacement copy for the
  * findings whose fix is new wording.
  */
 
+// strict: the API guarantees the arguments match this schema exactly. Without
+// it, a thinking model occasionally leaked its tool-call markup into a field
+// (a list arrived as one string). Strict schemas can't carry item counts, so
+// those limits are applied in code below.
 const REPORT_TOOL: Anthropic.Tool = {
   name: "write_report",
   description: "Write the report wrap-up for a completed CRO assessment.",
+  strict: true,
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
       summary: {
         type: "string",
@@ -26,8 +32,6 @@ const REPORT_TOOL: Anthropic.Tool = {
       topOpportunities: {
         type: "array",
         items: { type: "string" },
-        minItems: 3,
-        maxItems: 5,
         description:
           "The three to five highest-leverage changes, each one sentence phrased as an instruction, ordered by expected impact. Drawn from the findings.",
       },
@@ -36,6 +40,7 @@ const REPORT_TOOL: Anthropic.Tool = {
         description: "Replacement wording for each finding listed as needing new copy.",
         items: {
           type: "object",
+          additionalProperties: false,
           properties: {
             finding: { type: "integer", description: "The finding number given in the input." },
             copy: { type: "string", description: "Ready-to-use replacement wording." },
@@ -51,7 +56,8 @@ const REPORT_TOOL: Anthropic.Tool = {
 const SYSTEM = `You write the client-facing wrap-up of a conversion audit. A senior consultant has already assessed the page and written the findings; do not re-assess, add or contradict them.
 
 - The summary is for a busy business owner: plain English, specific to this page, no jargon, no praise, no filler.
-- Top opportunities come from the findings, highest impact first, each a single clear instruction.
+- Top opportunities come from the findings, highest impact first, each a single clear instruction. Give three to five.
+- Don't use em dashes; use commas, colons, full stops or brackets.
 - Replacement copy must sound like this business (use the page's own wording below as a guide to its voice) and must not invent facts. Where a fact is needed that you do not have, use a clearly marked placeholder such as [years in business].
 
 Call write_report exactly once.`;
@@ -101,20 +107,26 @@ FINDINGS NEEDING REPLACEMENT COPY: ${
 THE PAGE'S OWN WORDING (for its voice)
 ${JSON.stringify(voice, null, 1)}`;
 
+  // Newer models think before writing, which improves the summary and the
+  // replacement copy. Thinking can't be combined with a forced tool call, so the
+  // prompt asks for the tool instead; a missing call throws, and the audit then
+  // keeps the assessment with a simple summary. Haiku 4.5 keeps the forced call.
   const response = await client.messages.create({
     model: REPORTER,
-    max_tokens: 4000,
+    max_tokens: 8000,
     system: SYSTEM,
     tools: [REPORT_TOOL],
-    tool_choice: { type: "tool", name: REPORT_TOOL.name },
     messages: [{ role: "user", content: text }],
+    ...(isLegacyModel(REPORTER)
+      ? { tool_choice: { type: "tool" as const, name: REPORT_TOOL.name } }
+      : { thinking: { type: "adaptive" as const }, output_config: { effort: "medium" as const } }),
   });
   meter?.add(REPORTER, response.usage);
 
   const toolUse = response.content.find(
-    (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"
+    (b): b is Anthropic.ToolUseBlock => b.type === "tool_use" && b.name === REPORT_TOOL.name
   );
-  if (!toolUse) throw new Error("The report step returned nothing.");
+  if (!toolUse) throw new Error(`The report step returned no report (stop_reason: ${response.stop_reason}).`);
 
   const raw = toolUse.input as {
     summary?: string;
@@ -131,7 +143,7 @@ ${JSON.stringify(voice, null, 1)}`;
 
   return {
     summary: raw.summary ?? "",
-    topOpportunities: raw.topOpportunities ?? [],
+    topOpportunities: (raw.topOpportunities ?? []).slice(0, 5),
     copyByIssue,
   };
 }

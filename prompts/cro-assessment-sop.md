@@ -57,7 +57,7 @@ Set `expectedImpact` from how much the fix should move the conversion goal, `eff
 - **recommendation**: exactly what to change, where, and to what. Concrete enough to hand to a developer or copywriter without a follow-up question.
 - **wordingFix**: true when the fix is rewriting on-page wording (a headline, CTA label, form label). Replacement copy is written in a later step.
 
-Write in plain, direct English for a business owner. No jargon without explanation, no filler, no praise.
+Write in plain, direct English for a business owner. No jargon without explanation, no filler, no praise. Don't use em dashes; use commas, colons, full stops or brackets.
 
 ## Self-check before you submit
 
