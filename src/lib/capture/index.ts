@@ -235,20 +235,6 @@ async function captureViewport(
 ): Promise<ViewportCapture> {
   const cfg = VIEWPORTS[viewport];
   const page = await context.newPage();
-  page.on("response", async (res) => {
-    const req = res.request();
-    if (!req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
-    try {
-      const status = res.status();
-      console.log("[capture]", JSON.stringify({
-        viewport, url: res.url(), status,
-        serverAddr: await res.serverAddr(),
-        sentHeaders: await req.allHeaders(),
-        gotHeaders: await res.allHeaders(), // look for server, cf-ray, sg-captcha
-        body: status >= 400 ? (await res.text().catch(() => "")).slice(0, 500) : undefined,
-      }));
-    } catch {}
-  });
   const targetHost = new URL(url).hostname;
   const { stats, consoleErrors } = attachCollectors(page, targetHost);
   const redirectChain: string[] = [];
@@ -430,20 +416,6 @@ async function warmUp(browser: Browser, url: string) {
   });
   try {
     const page = await context.newPage();
-    page.on("response", async (res) => {
-      const req = res.request();
-      if (!req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
-      try {
-        const status = res.status();
-        console.log("[capture]", JSON.stringify({
-          viewport, url: res.url(), status,
-          serverAddr: await res.serverAddr(),
-          sentHeaders: await req.allHeaders(),
-          gotHeaders: await res.allHeaders(), // look for server, cf-ray, sg-captcha
-          body: status >= 400 ? (await res.text().catch(() => "")).slice(0, 500) : undefined,
-        }));
-      } catch {}
-    });
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
     // Gives a JS interstitial a chance to run before the measured loads.
     await page.waitForTimeout(2500);
