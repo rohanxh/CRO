@@ -13,8 +13,8 @@ const VIEWPORTS: Record<
     height: 900,
     deviceScaleFactor: 1,
     isMobile: false,
-    userAgent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+    // Replaced at capture time with the real Chromium version (see browserUA).
+    userAgent: "",
   },
   mobile: {
     width: 390,
@@ -25,6 +25,17 @@ const VIEWPORTS: Record<
       "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Mobile/15E148 Safari/604.1",
   },
 };
+
+/**
+ * Desktop user agent with the browser's real Chrome version, so it never goes
+ * stale (an old version is a common bot signal) and matches the version the
+ * engine itself reports.
+ */
+function browserUA(browser: Browser, viewport: ViewportName): string {
+  if (viewport === "mobile") return VIEWPORTS.mobile.userAgent;
+  const major = browser.version().split(".")[0];
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
 
 const NAV_TIMEOUT = 45_000;
 
@@ -411,7 +422,7 @@ async function warmUp(browser: Browser, url: string) {
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     serviceWorkers: "block",
-    userAgent: VIEWPORTS.desktop.userAgent,
+    userAgent: browserUA(browser, "desktop"),
     extraHTTPHeaders: auditHeaders(),
   });
   try {
@@ -440,7 +451,7 @@ export async function capture({ url, onProgress }: CaptureOptions): Promise<Capt
       deviceScaleFactor: cfg.deviceScaleFactor,
       isMobile: cfg.isMobile,
       hasTouch: cfg.isMobile,
-      userAgent: cfg.userAgent,
+      userAgent: browserUA(browser, viewport),
       locale: "en-US",
       timezoneId: "UTC",
       ignoreHTTPSErrors: true,
